@@ -3,6 +3,7 @@ import type { NavKey } from "@/data/config";
 import { PROVIDER_PRESETS } from "@/data/config";
 import { defaultShortcuts, loadShortcuts, saveShortcuts } from "@/data/shortcuts";
 import { serializeTextStyle } from "@/lib/text-format";
+import { loadPersisted, savePersisted } from "@/lib/persist";
 import {
   api,
   inTauri,
@@ -85,7 +86,7 @@ type BatchState = {
 
 type ImportSource = "files" | "folder" | "zip" | "url";
 
-type Settings = {
+export type Settings = {
   service: string;
   model: string;
   srcLang: string;
@@ -334,8 +335,6 @@ type AppState = {
 
   freeEngine: string | null;
   setFreeEngine: (id: string | null) => void;
-  freeOcr: string | null;
-  setFreeOcr: (id: string | null) => void;
 
   lamaSize: number;
   setLamaSize: (size: number) => void;
@@ -512,6 +511,7 @@ export const DEFAULT_TEXT: TextStyle = {
 /** Đoán ngôn ngữ từ chuỗi (tên tệp, text) — dùng gợi ý ngôn ngữ gốc. */
 
 let toastSeq = 1;
+const persisted = loadPersisted(DEFAULT_SETTINGS, DEFAULT_TEXT);
 
 export const useAppStore = create<AppState>((set, get) => ({
   nav: "home",
@@ -599,6 +599,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Giữ nguyên zoom/fitZoom của người dùng khi chuyển tab chương —
         // trước đây ép fitZoom:true khiến mức zoom bị nhảy về vừa khung.
         blocks: [],
+        selection: null,
+        selectedTextBlock: null,
         lastErase: null,
         lastRender: null,
       });
@@ -710,6 +712,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
   saveBlocks: async (opts) => {
+    if (textStyleSaveTimer) {
+      window.clearTimeout(textStyleSaveTimer);
+      textStyleSaveTimer = undefined;
+    }
     const { pages, currentPage } = get();
     const page = pages[currentPage - 1];
     if (!page || get().blocksLoading || get().jobId || get().textExchangeBusy) return;
@@ -763,7 +769,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   reopenTab: () => set({ tabOpen: true }),
 
   tool: "select",
-  setTool: (tool) => set({ tool, ...(tool === "select" ? {} : {}) }),
+  setTool: (tool) => set({ tool }),
   selectionMode: "rect",
   setSelectionMode: (selectionMode) =>
     set({ selectionMode, tool: "select", selection: null }),
@@ -916,7 +922,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().saveBlocks({ silent: true });
     const target = pages[next - 1];
     if (target) {
-      set({ currentPage: next, activePageId: target.id, blocks: [], lastErase: null, lastRender: null, undoDepth: 0 });
+      set({
+        currentPage: next,
+        activePageId: target.id,
+        blocks: [],
+        selection: null,
+        selectedTextBlock: null,
+        lastErase: null,
+        lastRender: null,
+        undoDepth: 0,
+      });
       void get().loadBlocks(target.id);
     }
   },
@@ -931,7 +946,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   fitZoom: true,
   setFitZoom: (fitZoom) => set({ fitZoom }),
 
-  settings: DEFAULT_SETTINGS,
+  settings: persisted.settings,
   patchSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
   swapLangs: () =>
     set((s) => ({
@@ -944,7 +959,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   resetSettings: () => set({ settings: DEFAULT_SETTINGS }),
 
-  textStyle: DEFAULT_TEXT,
+  textStyle: persisted.textStyle,
   /**
    * Đổi kiểu chữ ở panel: nếu đang chọn một khối thì ghi luôn kiểu vào khối
    * đó (và tự lưu sau 350ms) — trước đây phải bấm "Lưu định dạng khối chữ",
@@ -1010,8 +1025,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   /* ---------------------------- nhà cung cấp ---------------------------- */
-  providers: [],
-  activeProviderId: null,
+  providers: persisted.providers,
+  activeProviderId: persisted.activeProviderId,
   providerDialogOpen: false,
   providerDraft: null,
 
@@ -1085,10 +1100,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   fetchProviderModels: async (id) => {
-    const target = get().providers.find((p) => p.id === id);
+    const draft = get().providerDraft;
+    const target = draft?.id === id ? draft : get().providers.find((p) => p.id === id);
     if (!target) return;
     set((s) => ({
-      providers: s.providers.map((p) => (p.id === id ? { ...p, state: "fetching" } : p)),
+      providers: s.providers.map((p) => (p.id === id ? { ...p, state: "fetching", error: undefined } : p)),
+      providerDraft: s.providerDraft?.id === id ? { ...s.providerDraft, state: "fetching", error: undefined } : s.providerDraft,
     }));
     try {
       const res = await api.probe({
@@ -1098,35 +1115,31 @@ export const useAppStore = create<AppState>((set, get) => ({
         presetId: target.presetId,
       });
       const models = res.models.length ? res.models : target.models;
+      const applyUpdate = (p: Provider): Provider => ({
+        ...p,
+        state: res.ok && models.length ? "ready" : res.ok ? "idle" : "error",
+        models,
+        model: p.model || models[0] || "",
+        latency: res.latencyMs,
+        error: res.ok ? undefined : res.message,
+      });
       set((s) => ({
-        providers: s.providers.map((p) =>
-          p.id === id
-            ? {
-                ...p,
-                state: res.ok && models.length ? "ready" : res.ok ? "idle" : "error",
-                models,
-                model: p.model || models[0] || "",
-                latency: res.latencyMs,
-                error: res.ok ? undefined : res.message,
-              }
-            : p,
-        ),
+        providers: s.providers.map((p) => (p.id === id ? applyUpdate(p) : p)),
+        providerDraft: s.providerDraft?.id === id ? applyUpdate(s.providerDraft) : s.providerDraft,
       }));
       get().toast(res.message, res.ok ? "ok" : "error");
     } catch (e) {
+      const msg = String(e);
       set((s) => ({
-        providers: s.providers.map((p) =>
-          p.id === id ? { ...p, state: "error", error: String(e) } : p,
-        ),
+        providers: s.providers.map((p) => (p.id === id ? { ...p, state: "error", error: msg } : p)),
+        providerDraft: s.providerDraft?.id === id ? { ...s.providerDraft, state: "error", error: msg } : s.providerDraft,
       }));
-      get().toast(String(e), "error");
+      get().toast(msg, "error");
     }
   },
 
-  freeEngine: "google",
+  freeEngine: persisted.freeEngine,
   setFreeEngine: (freeEngine) => set((s) => ({ freeEngine, settings: { ...s.settings, service: "free" } })),
-  freeOcr: null,
-  setFreeOcr: (freeOcr) => set({ freeOcr }),
 
   lamaSize: 42,
   setLamaSize: (lamaSize) => set({ lamaSize }),
@@ -1152,6 +1165,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const models = await api.removePack(id);
       set({ models });
+      await get().loadRealModels();
+      void get().refreshInpaint();
       get().toast("Đã xoá gói, giải phóng dung lượng", "ok");
     } catch (e) {
       get().toast(String(e), "error");
@@ -1159,8 +1174,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   openModelFolder: async (id) => {
     try {
-      const path = await api.openPackFolder(id);
-      get().toast(path, "info");
+      await api.openPackFolder(id);
     } catch (e) {
       get().toast(String(e), "error");
     }
@@ -1271,7 +1285,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       s.toast("Chưa mở trang nào — hãy nhập truyện trước.", "error");
       return null;
     }
-    set({ busyErase: true });
+    set((st) => ({ busyErase: true, eraseInFlight: st.eraseInFlight + 1 }));
     try {
       s.toast("Đang nhận diện chữ trên trang này…", "info");
       const ocr = await api.ocrDetectPage(pageId, s.settings.autoDetect ? "auto" : s.settings.srcLang, s.settings.dialogueOnly);
@@ -1298,7 +1312,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       s.toast(String(e), "error");
       return null;
     } finally {
-      set({ busyErase: false });
+      set((st) => {
+        const left = Math.max(0, st.eraseInFlight - 1);
+        return { busyErase: left > 0, eraseInFlight: left };
+      });
     }
   },
   erasePage: async (opts) => {
@@ -1512,6 +1529,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
     const provider = s.settings.service === "ai" ? s.providers.find((p) => p.id === s.activeProviderId) : undefined;
+    if (s.settings.service === "ai" && !provider) {
+      s.toast("Chưa chọn nhà cung cấp AI — hãy thêm hoặc chọn ở mục Dịch.", "error");
+      return false;
+    }
     if (provider && !provider.key && provider.auth !== "none") {
       s.toast("Nhà cung cấp chưa có API key.", "error");
       return false;
@@ -1715,9 +1736,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       s.toast(res.message, "ok");
       await get().reloadPages(res.chapterId);
       // Vừa xoá trang đang mở: nhảy sang trang lân cận cùng vị trí.
-      if (index >= 0 && !get().pages.some((p) => p.id === id)) {
+      if (id === s.activePageId && index >= 0 && !get().pages.some((p) => p.id === id)) {
         const next = get().pages[Math.min(index, get().pages.length - 1)];
-        if (next) await get().setPage(Math.min(index + 1, get().pages.length));
+        if (next) get().setPage(Math.min(index + 1, get().pages.length));
       }
       return res;
     } catch (e) {
@@ -1956,3 +1977,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ shortcuts: next });
   },
 }));
+
+let persistTimer: number | undefined;
+let lastPersistedSnapshot = {
+  providers: persisted.providers,
+  activeProviderId: persisted.activeProviderId,
+  freeEngine: persisted.freeEngine,
+  settings: persisted.settings,
+  textStyle: persisted.textStyle,
+};
+useAppStore.subscribe((state) => {
+  if (
+    state.providers === lastPersistedSnapshot.providers &&
+    state.activeProviderId === lastPersistedSnapshot.activeProviderId &&
+    state.freeEngine === lastPersistedSnapshot.freeEngine &&
+    state.settings === lastPersistedSnapshot.settings &&
+    state.textStyle === lastPersistedSnapshot.textStyle
+  ) {
+    return;
+  }
+  lastPersistedSnapshot = {
+    providers: state.providers,
+    activeProviderId: state.activeProviderId,
+    freeEngine: state.freeEngine,
+    settings: state.settings,
+    textStyle: state.textStyle,
+  };
+  if (typeof window === "undefined") return;
+  if (persistTimer) window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    persistTimer = undefined;
+    savePersisted(lastPersistedSnapshot);
+  }, 300);
+});

@@ -61,7 +61,11 @@ export function AiToolsPanel() {
     setReading(true);
     try {
       await state.saveBlocks({ silent: true });
-      const result = await api.ocrDetectPage(activePageId, state.settings.autoDetect ? "auto" : state.settings.srcLang);
+      const result = await api.ocrDetectPage(
+        activePageId,
+        state.settings.autoDetect ? "auto" : state.settings.srcLang,
+        state.settings.dialogueOnly,
+      );
       if (useAppStore.getState().activePageId === activePageId) {
         await state.loadBlocks(activePageId);
       }

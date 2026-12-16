@@ -153,6 +153,9 @@ export function CanvasStage() {
   /** bitmap px trên mỗi CSS px của khung trang (bù zoom + DPR). */
   const kRef = useRef(1);
   const rafRef = useRef(0);
+  useEffect(() => () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+  }, []);
 
   /* ----------------------------- vùng chọn ----------------------------- */
   /** Đang kéo chữ nhật / elip. */

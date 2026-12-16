@@ -97,7 +97,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   },
 ];
 
-/** Bộ máy miễn phí — không cần key, dùng cho OCR và dịch nháp. */
+/** Bộ máy miễn phí — không cần key, dùng cho dịch nháp qua mạng. */
 export const FREE_ENGINES = [
   {
     id: "google",
@@ -108,44 +108,12 @@ export const FREE_ENGINES = [
     langs: "100+",
   },
   {
-    id: "bing",
-    name: "Bing Translator",
-    kind: "translate" as const,
-    note: "Miễn phí qua endpoint công khai. Giọng văn tự nhiên hơn Google ở JP→VI.",
-    quality: "Khá",
-    langs: "80+",
-  },
-  {
     id: "mymemory",
     name: "MyMemory",
     kind: "translate" as const,
     note: "Miễn phí có hạn mức theo ngày. Có bộ nhớ dịch của người dùng.",
     quality: "Trung bình",
     langs: "80+",
-  },
-  {
-    id: "tesseract",
-    name: "Tesseract",
-    kind: "ocr" as const,
-    note: "OCR offline, đóng gói sẵn trong app. Không cần mạng, không cần key.",
-    quality: "Trung bình",
-    langs: "100+",
-  },
-  {
-    id: "manga-ocr",
-    name: "Manga OCR",
-    kind: "ocr" as const,
-    note: "Chuyên bong bóng truyện Nhật. Chạy cục bộ, miễn phí (180 MB).",
-    quality: "Tốt",
-    langs: "Nhật",
-  },
-  {
-    id: "rapidocr",
-    name: "RapidOCR",
-    kind: "ocr" as const,
-    note: "ONNX nhẹ, chạy CPU yếu vẫn ổn. Miễn phí, offline.",
-    quality: "Khá",
-    langs: "Trung / Anh / Nhật / Hàn",
   },
 ];
 

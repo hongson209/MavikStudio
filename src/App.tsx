@@ -230,10 +230,12 @@ export default function App() {
         document.body.style.userSelect = "";
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", up);
         setRightWidth(last);
       };
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
     },
     [setRightWidth],
   );

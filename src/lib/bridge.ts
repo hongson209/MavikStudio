@@ -54,6 +54,7 @@ function subscribe<T>(event: string, cb: (payload: T) => void): () => void {
 }
 
 export function onProgress(cb: (p: JobProgress) => void) {
+  if (!inTauri) return Promise.resolve(() => {});
   return listen<JobProgress>("mavik://progress", (event) => cb(event.payload));
 }
 

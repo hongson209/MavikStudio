@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Check, Cpu, FolderOpen, Gauge, Keyboard, KeyRound, Monitor, RefreshCw, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select-field";
 import { ProviderList } from "@/features/providers/provider-list";
 import { FreeEngines } from "@/features/providers/free-engines";
 import { SHORTCUT_ACTIONS, bindingFrom } from "@/data/shortcuts";
@@ -49,8 +48,8 @@ export function SettingsView() {
   const [cache, setCache] = useState<CacheInfo | null>(null);
   const [recording, setRecording] = useState<string | null>(null);
   const [wallpaper, setWallpaper] = useState<WallpaperId>(() => wallpaperId());
-  const models = useAppStore((s) => s.models);
-  const loadModels = useAppStore((s) => s.loadModels);
+  const realModels = useAppStore((s) => s.realModels);
+  const loadRealModels = useAppStore((s) => s.loadRealModels);
   const toast = useAppStore((s) => s.toast);
   const shortcuts = useAppStore((s) => s.shortcuts);
   const setShortcut = useAppStore((s) => s.setShortcut);
@@ -75,16 +74,19 @@ export function SettingsView() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [recording, setShortcut]);
 
-  const diskMb = models.reduce((sum, m) => sum + (m.diskMb || 0), 0);
+  const diskMb = realModels.reduce((sum, m) => sum + (m.diskMb || 0), 0);
 
   useEffect(() => {
     void api.info().then(setInfo).catch(() => setInfo(null));
     void api.cacheInfo().then(setCache).catch(() => setCache(null));
-    void loadModels();
-  }, [loadModels]);
+    void loadRealModels();
+  }, [loadRealModels]);
 
   const openDataDir = () => {
-    void api.openDataDir().catch(() => {});
+    void api.openDataDir().catch((e) => toast(String(e), "error"));
+  };
+  const openModelsDir = () => {
+    void api.openPackFolder("").catch((e) => toast(String(e), "error"));
   };
 
   const clearCache = () => {
@@ -195,48 +197,12 @@ export function SettingsView() {
           </button>
         </Card>
 
-        <Card title="Giao diện" icon={<Monitor className="size-3.5" />}>
+        <Card title="Thư mục & bộ nhớ đệm" icon={<FolderOpen className="size-3.5" />}>
           <div className="flex flex-col gap-2">
-            <SelectField
-              label="Chủ đề"
-              value="dark"
-              options={[
-                { value: "dark", label: "Tối (mặc định)" },
-                { value: "light", label: "Sáng" },
-                { value: "system", label: "Theo hệ thống" },
-              ]}
-              onChange={() => {}}
-              compact
-            />
-            <SelectField
-              label="Ngôn ngữ giao diện"
-              value="vi"
-              options={[
-                { value: "vi", label: "Tiếng Việt" },
-                { value: "en", label: "English" },
-                { value: "ja", label: "日本語" },
-              ]}
-              onChange={() => {}}
-              compact
-            />
-            <SelectField
-              label="Mật độ"
-              value="compact"
-              options={[
-                { value: "compact", label: "Gọn" },
-                { value: "cozy", label: "Thoáng" },
-              ]}
-              onChange={() => {}}
-              compact
-            />
-          </div>
-        </Card>
-
-        <Card title="Thư mục & bộ nhớ đệm" icon={<FolderOpen className="size-3.5" />}>          <div className="flex flex-col gap-2">
             {[
-              ["Thư mục dữ liệu", info?.dataDir ?? "—"],
-              ["Thư mục model", info?.modelsDir ?? "—"],
-            ].map(([label, value]) => (
+              { label: "Thư mục dữ liệu", value: info?.dataDir ?? "—", onOpen: openDataDir },
+              { label: "Thư mục model", value: info?.modelsDir ?? "—", onOpen: openModelsDir },
+            ].map(({ label, value, onOpen }) => (
               <div key={label}>
                 <span className="mb-1 block text-body-sm text-txt-mute">{label}</span>
                 <div className="flex gap-1.5">
@@ -249,7 +215,7 @@ export function SettingsView() {
                     variant="subtle"
                     size="sm"
                     className="h-[26px] px-2 text-caption"
-                    onClick={openDataDir}
+                    onClick={onOpen}
                   >
                     Mở
                   </Button>
@@ -261,7 +227,7 @@ export function SettingsView() {
                 Model trên đĩa · <span className="text-txt-soft">{diskMb.toFixed(1)} MB</span>
               </span>
               <button
-                onClick={() => void loadModels()}
+                onClick={() => void loadRealModels()}
                 className="flex items-center gap-1 text-caption font-medium text-accent-300 transition hover:text-accent-200"
               >
                 <RefreshCw className="size-2.5" />

@@ -232,7 +232,7 @@ export function ProviderDialog() {
                 <FieldLabel>Model</FieldLabel>
                 <button
                   onClick={() => fetchProviderModels(draft.id)}
-                  disabled={fetching || draft.auth !== "none" ? !draft.key && draft.auth !== "none" : false}
+                  disabled={fetching || (draft.auth !== "none" && !draft.key.trim())}
                   className={cn(
                     "flex h-[19px] items-center gap-1 rounded-sm px-1.5 text-micro font-medium transition",
                     "text-accent-300 ring-1 ring-inset ring-accent-500/30 hover:bg-accent-500/12",

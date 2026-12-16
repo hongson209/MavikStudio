@@ -326,8 +326,7 @@ export function SecondaryView({ nav }: { nav: Exclude<NavKey, "home" | "projects
                 "Tailwind 4",
                 "Radix UI",
                 "Zustand",
-                "TanStack Query",
-                "Konva",
+                "TanStack Virtual",
               ].map((t) => (
                 <span
                   key={t}
