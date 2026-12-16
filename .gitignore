@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-exe/
+dist-ssr
+.shots
+.workbuddy-ai/
+*.tsbuildinfo
+src-tauri/target
+.DS_Store
+*.local

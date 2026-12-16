@@ -1,0 +1,70 @@
+[package]
+name = "mavik-studio"
+version = "2.0.0"
+description = "Mavik Studio — AI manga / manhwa / webtoon translation & typesetting suite"
+authors = ["Mavik Studio"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "mavik_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-window-state = "2"
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "stream",
+  "rustls-tls",
+  "blocking",
+] }
+
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+image = "0.25"
+
+# Suy luận ONNX (LaMa, detector, OCR). Dùng load-dynamic để ONNX Runtime không
+# bị nhúng vào EXE — DLL được tải về thư mục model khi người dùng cần.
+# `api-22` khớp ONNX Runtime 1.32 mà app tải về (1.32 phơi API bản 22).
+ort = { version = "2.0.0-rc.15", default-features = false, features = [
+  "ndarray",
+  "load-dynamic",
+  "api-22",
+  "cuda",
+] }
+# Phải trùng bản ndarray mà `ort` dùng (0.17) — lệch bản thì `Tensor::from_array`
+# không nhận `Array4` của ta.
+ndarray = "0.17"
+
+# Vẽ chữ lên ảnh (typesetting) + tải font.
+imageproc = { version = "0.25", default-features = false }
+ab_glyph = "0.2"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+unicode-normalization = "0.1.24"
+
+# Bản phát hành: gộp chéo crate để suy luận ONNX nhanh hơn, bỏ debug info và
+# bảng ký hiệu — EXE nhỏ hơn đáng kể mà không đổi hành vi.
+# `thin` thay vì `fat`: gần như cùng tốc độ, thời gian build ngắn hơn nhiều.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+incremental = false

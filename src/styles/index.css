@@ -1,0 +1,437 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-hand: "Patrick Hand", "Be Vietnam Pro", cursive;
+
+  /*
+   * Thang xám trung tính kiểu Adobe (Photoshop / After Effects).
+   *
+   * Nguyên tắc: độ sáng TĂNG DẦN đơn điệu theo số — 950 tối nhất, 500 sáng nhất.
+   * Sắc độ (chroma) gần như bằng 0, chỉ pha ~2–4% xanh để nền không bị "chết"
+   * và không bị ám vàng. Đây là lý do bản cũ trông "phân phân": các bậc 700/650
+   * nằm ngược thứ tự sáng nên hai bề mặt cạnh nhau nhảy độ sáng loạn.
+   */
+  --color-ink-950: #0b0c0f;
+  --color-ink-925: #101115;
+  --color-ink-900: #14161a;
+  --color-ink-850: #191b20;
+  --color-ink-800: #1e2026;
+  --color-ink-750: #24262d;
+  --color-ink-700: #2b2e36;
+  --color-ink-650: #33363f;
+  --color-ink-600: #3d4049;
+  --color-ink-500: #4a4e58;
+
+  --color-line: #262931;
+  --color-line-soft: #1d1f25;
+
+  /*
+   * Màu nhấn duy nhất: xanh cobalt trầm, không neon.
+   * Đặt trên nền trung tính thì nó nổi lên đúng chỗ cần nhìn, không lan ra toàn màn hình.
+   */
+  --color-accent-700: #2453b8;
+  --color-accent-600: #2c66d6;
+  --color-accent-500: #3577e8;
+  --color-accent-400: #5b93f0;
+  --color-accent-300: #8db4f5;
+
+  --color-txt: #e8eaee;
+  --color-txt-soft: #b6bac3;
+  --color-txt-mute: #868b96;
+  --color-txt-dim: #62666f;
+
+  --radius-card: 8px;
+
+  /*
+   * Thang chữ: 5 bậc cho giao diện, 2 bậc cho tiêu đề.
+   *
+   * Trước đây mỗi thành phần tự đặt cỡ riêng (8 / 8.5 / 9.5 / 10 / 10.5 / 11 /
+   * 11.5 / 12 / 12.5 / 13 px) nên cùng một cấp bậc chữ lại to nhỏ khác nhau ở
+   * hai panel cạnh nhau. Đi hết thang này là đủ; không thêm cỡ lẻ.
+   */
+  --text-micro: 9.5px; /* nhãn dán, chú thích dưới ảnh */
+  --text-caption: 10.5px; /* chữ phụ trong panel */
+  --text-body-sm: 11.5px; /* nội dung chính trong panel */
+  --text-body: 12.5px; /* nội dung chính, nút */
+  --text-lead: 13.5px; /* dòng dẫn, mô tả */
+  --text-title: 18px; /* tiêu đề trang */
+  --text-display: 21px; /* tiêu đề lớn ở màn chào / trang chủ */
+
+  --shadow-panel: 0 1px 0 0 rgb(255 255 255 / 0.03) inset,
+    0 8px 24px -16px rgb(0 0 0 / 0.8);
+  --shadow-page: 0 24px 48px -18px rgb(0 0 0 / 0.8);
+  --shadow-pop: 0 14px 36px -10px rgb(0 0 0 / 0.72),
+    0 0 0 1px rgb(255 255 255 / 0.05);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line-soft);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  /* Ứng dụng luôn ở nền tối: nói cho trình duyệt biết để checkbox, thanh cuộn,
+     ô chọn ngày… không vẽ theo bảng màu sáng (ô trắng lóa trên nền đen). */
+  html {
+    color-scheme: dark;
+  }
+  body {
+    margin: 0;
+    background: var(--color-ink-925);
+    color: var(--color-txt);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "kern" 1;
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  /* Bôi đen chỉ còn ở ô nhập; màu chọn trung tính để không phải "web blue". */
+  ::selection {
+    background: rgb(255 255 255 / 0.16);
+  }
+  /* Ứng dụng desktop: không cho bôi đen chữ trên giao diện, không kéo ảnh,
+     không hiện con trỏ soạn thảo khi lia qua nhãn. */
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: default;
+  }
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+    cursor: auto;
+  }
+  img,
+  svg {
+    -webkit-user-drag: none;
+    user-drag: none;
+  }
+}
+
+@layer components {
+  /* Bề mặt phẳng, viền mảnh, không gradient — cảm giác phần mềm chuyên nghiệp. */
+  .card {
+    background: var(--color-ink-850);
+    border: 1px solid var(--color-line-soft);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-panel);
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  /* Ô nhập liệu nền tối hơn nền panel — đọc dễ, không nhảy màu. */
+  .field {
+    background: var(--color-ink-950);
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .field:hover {
+    border-color: var(--color-ink-600);
+  }
+  .field:focus-within {
+    border-color: var(--color-accent-500);
+    box-shadow: 0 0 0 2px rgb(53 119 232 / 0.18);
+  }
+
+  .hairline {
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--color-line) 12%,
+      var(--color-line) 88%,
+      transparent
+    );
+  }
+
+  /* Nút chính: phẳng, chỉ một gờ sáng 1px ở đỉnh — đúng kiểu Adobe. */
+  .btn-primary {
+    background: var(--color-accent-600);
+    box-shadow: 0 1px 0 0 rgb(255 255 255 / 0.14) inset;
+  }
+  .btn-primary:hover {
+    background: var(--color-accent-500);
+  }
+  .btn-primary:active {
+    background: var(--color-accent-700);
+    box-shadow: none;
+  }
+  .btn-primary:disabled {
+    background: var(--color-ink-750);
+    color: var(--color-txt-dim);
+    box-shadow: none;
+  }
+
+  /*
+   * Nền do người dùng chọn trong Cài đặt → Nền ứng dụng.
+   * Mặc định là ảnh "Dark Kawaii" của người dùng; `data-wallpaper` được gán
+   * trước khi React render (src/lib/wallpaper.ts) nên không có khung nhảy màu.
+   * Ảnh full khung dùng cover, ảnh doodle dùng repeat — cùng một lớp veil mỏng.
+   */
+  .bg-texture {
+    background-color: var(--color-ink-925);
+    background-image: url("/assets/textures/wallpaper-comic-doodles.png");
+    background-size: 736px auto;
+    background-position: top center;
+    background-repeat: repeat;
+  }
+  [data-wallpaper="reference"] .bg-texture {
+    background-image: url("/assets/textures/texture-doodles-reference.png");
+    background-size: 640px 640px;
+    background-repeat: repeat;
+  }
+  [data-wallpaper="quiet"] .bg-texture {
+    background-image: url("/assets/textures/texture-doodles-quiet.png");
+    background-size: 640px 640px;
+    background-repeat: repeat;
+  }
+  [data-wallpaper="flat"] .bg-texture {
+    background-image: none;
+  }
+  /* Veil cực nhẹ, chỉ để hạ độ tương phản của doodle ở vùng nhiều chữ. */
+  .bg-texture-veil {
+    background-image: linear-gradient(
+      180deg,
+      rgb(16 17 21 / 0.05) 0%,
+      rgb(16 17 21 / 0.16) 100%
+    );
+  }
+}
+
+@layer utilities {
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-600) transparent;
+  }
+  .scroll-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    background: var(--color-ink-600);
+    border-radius: 99px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb:hover {
+    background: var(--color-ink-500);
+    background-clip: content-box;
+  }
+  .scroll-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .no-drag {
+    -webkit-app-region: no-drag;
+  }
+  .drag {
+    -webkit-app-region: drag;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Primitive trung tính dùng chung
+ *
+ * Quy ước chống "AI slop": trạng thái KHÔNG tô nền màu. Một chấm 5px + chữ
+ * xám là đủ; nền xanh/lục/tím toàn khối là thứ khiến app trông như dashboard
+ * web. Màu chỉ xuất hiện ở chấm trạng thái và icon hành động.
+ * ------------------------------------------------------------------------- */
+@layer components {
+  /* Nhãn nhỏ: nền xám rất nhẹ, chữ xám, không viền màu. */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: rgb(255 255 255 / 0.06);
+    color: var(--color-txt-soft);
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .tag-warn {
+    color: #d3b169;
+  }
+
+  /* Chấm trạng thái — thay cho cả khối nền màu. */
+  .dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 99px;
+    flex-shrink: 0;
+    background: var(--color-txt-dim);
+  }
+  .dot-ok {
+    background: #5f9e7a;
+  }
+  .dot-bad {
+    background: #b96a6d;
+  }
+
+  /* Hộp thông tin phẳng: nền nhỉnh hơn panel một bậc, viền mảnh. */
+  .info-box {
+    border: 1px solid var(--color-line-soft);
+    border-radius: 6px;
+    background: rgb(255 255 255 / 0.025);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Chuyển động "mượt" nhưng vẫn giữ chất phần mềm chuyên nghiệp:
+ * chỉ dùng opacity + transform nhỏ, không co giãn, không bay chữ, không glow.
+ * Mọi hiệu ứng đều tắt khi người dùng bật "giảm chuyển động".
+ * ------------------------------------------------------------------------- */
+
+/* Chuyển trang: nội dung mới mờ dần lên, không trượt ngang gây rối mắt. */
+@keyframes mavik-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.view-enter {
+  animation: mavik-view-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes mavik-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.rise {
+  animation: mavik-rise 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Thanh tiến trình vô định ở màn khởi động. */
+@keyframes mavik-splash-run {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(330%);
+  }
+}
+.splash-run {
+  animation: mavik-splash-run 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Người dùng bật "giảm chuyển động" trong Windows thì tôn trọng. */
+@media (prefers-reduced-motion: reduce) {
+  .splash-run,
+  .rise,
+  .view-enter,
+  .hud-sweep,
+  .hud-pulse,
+  .hud-box,
+  .hud-beam {
+    animation: none !important;
+  }
+  .card {
+    transition: none !important;
+  }
+}
+
+/* HUD tiến trình dịch — quét trang, khung vùng chữ, vệt sáng bảng điều khiển. */
+@keyframes mavik-hud-sweep {
+  0% {
+    top: -4%;
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    top: 104%;
+    opacity: 0;
+  }
+}
+.hud-sweep {
+  animation: mavik-hud-sweep 2.3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes mavik-hud-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.hud-pulse {
+  animation: mavik-hud-pulse 1.15s ease-in-out infinite;
+}
+
+@keyframes mavik-hud-box {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.hud-box {
+  animation: mavik-hud-box 1.35s ease-in-out infinite;
+}
+
+@keyframes mavik-hud-beam {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+.hud-beam {
+  animation: mavik-hud-beam 1.9s linear infinite;
+}
+
+/* Thanh trượt (range) dùng trong bảng cài đặt.
+   Phần đã tô được tính từ giá trị trong component <Range>, không cố định ở CSS. */
+.range-accent {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--color-ink-650);
+  outline: none;
+}
+.range-accent::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--color-accent-500);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.6);
+  cursor: pointer;
+  transition: box-shadow 140ms ease;
+}
+.range-accent::-webkit-slider-thumb:hover {
+  box-shadow: 0 0 0 3px rgb(53 119 232 / 0.2), 0 1px 4px rgb(0 0 0 / 0.6);
+}
