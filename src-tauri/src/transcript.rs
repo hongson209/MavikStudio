@@ -33,7 +33,13 @@ pub async fn export_transcript(
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         db::list_pages(&conn, &chapter_id)?
     };
-    let mut output = format!("{SIGNATURE}\nCHAPTER {chapter_id}\nTARGET {target_lang}\n");
+    let mut output = format!(
+        "{SIGNATURE}\nCHAPTER {chapter_id}\nTARGET {target_lang}\n\
+         # HUONG DAN CHO AI WEB:\n\
+         # Dich tung khoi sang ngon ngu muc tieu (TARGET), ngan gon, tu nhien dung mach truyen tranh.\n\
+         # Giu nguyen 3 dong dau (MAVIK-TXT 1, CHAPTER, TARGET), ma [so|uuid], dong TRANG va dong GOC.\n\
+         # Chi dien ban dich ngay duoi dong DICH:, khong them giai thich, khong doi dau ngoac kep o GOC, khong boc ```.\n"
+    );
     let mut blocks = 0;
     let mut page_count = 0;
     for (index, page) in pages.into_iter().enumerate() {
@@ -94,9 +100,51 @@ fn validate_path(path: &Path) -> Result<(), String> {
     }
 }
 
+fn is_fence_or_comment(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("```") || t.starts_with('#')
+}
+
+fn parse_goc(line: &str) -> Option<String> {
+    let rest = line
+        .trim_start()
+        .strip_prefix("GOC")?;
+    let val = if let Some(s) = rest.strip_prefix(':') {
+        s.trim()
+    } else if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        rest.trim()
+    } else {
+        return None;
+    };
+    if let Ok(parsed) = serde_json::from_str::<String>(val) {
+        return Some(parsed);
+    }
+    let unquoted = val
+        .strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        .or_else(|| val.strip_prefix('“').and_then(|s| s.strip_suffix('”')))
+        .unwrap_or(val);
+    Some(unquoted.replace("\\n", "\n").replace("\\\"", "\""))
+}
+
+fn strip_dich_prefix(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    for prefix in ["DICH:", "DỊCH:", "dich:", "dịch:", "DICH", "DỊCH"] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            if prefix.ends_with(':') || rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 struct Cue {
     id: String,
-    source: String,
+    source: Option<String>,
     target: String,
 }
 
@@ -110,36 +158,73 @@ fn cue_id(line: &str) -> Option<&str> {
 }
 
 fn parse_transcript(chapter_id: &str, input: &str) -> Result<Vec<Cue>, String> {
-    let mut lines = input.trim_start_matches('\u{feff}').lines().peekable();
-    if lines.next().map(str::trim) != Some(SIGNATURE) {
-        return Err("TXT không có dòng MAVIK-TXT 1.".into());
+    let cleaned: Vec<&str> = input
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter(|line| !is_fence_or_comment(line))
+        .collect();
+    let start = cleaned
+        .iter()
+        .position(|line| line.trim() == SIGNATURE)
+        .ok_or("TXT không có dòng MAVIK-TXT 1.")?;
+    let mut lines = cleaned[start + 1..].iter().copied().peekable();
+    while lines.peek().is_some_and(|l| l.trim().is_empty()) {
+        lines.next();
     }
-    if lines.next().and_then(|line| line.strip_prefix("CHAPTER ")).map(str::trim) != Some(chapter_id) {
+    if lines.next().and_then(|line| line.trim().strip_prefix("CHAPTER ")).map(str::trim) != Some(chapter_id) {
         return Err("TXT thuộc chương khác. Hãy mở đúng chương đã xuất.".into());
     }
-    if !lines.next().is_some_and(|line| line.starts_with("TARGET ")) {
+    while lines.peek().is_some_and(|l| l.trim().is_empty()) {
+        lines.next();
+    }
+    if !lines.next().is_some_and(|line| line.trim_start().starts_with("TARGET ")) {
         return Err("TXT thiếu dòng TARGET.".into());
     }
     let mut seen = HashSet::new();
     let mut cues = Vec::new();
     while let Some(line) = lines.next() {
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() || line.trim() == "---" {
+            continue;
+        }
         let id = cue_id(line).ok_or("Số thứ tự hoặc mã khối trong TXT không hợp lệ.")?;
-        if !seen.insert(id) { return Err(format!("Mã khối bị lặp: {id}.")); }
-        if !lines.next().is_some_and(|line| line.starts_with("TRANG ")) {
-            return Err(format!("Khối {id} thiếu dòng TRANG."));
+        if !seen.insert(id) {
+            return Err(format!("Mã khối bị lặp: {id}."));
         }
-        let source = lines.next().and_then(|line| line.strip_prefix("GOC "))
-            .ok_or_else(|| format!("Khối {id} thiếu dòng GOC."))?;
-        let source = serde_json::from_str(source).map_err(|_| format!("Dòng GOC của khối {id} đã bị đổi."))?;
-        let first = lines.next().and_then(|line| line.strip_prefix("DICH:"))
+        while lines.peek().is_some_and(|l| l.trim().is_empty()) {
+            lines.next();
+        }
+        if lines.peek().is_some_and(|line| line.trim_start().starts_with("TRANG ")) {
+            lines.next();
+        }
+        while lines.peek().is_some_and(|l| l.trim().is_empty()) {
+            lines.next();
+        }
+        let source = if lines.peek().is_some_and(|line| parse_goc(line).is_some()) {
+            let goc_line = lines.next().unwrap_or("");
+            parse_goc(goc_line)
+        } else {
+            None
+        };
+        while lines.peek().is_some_and(|l| l.trim().is_empty()) {
+            lines.next();
+        }
+        let first = lines
+            .next()
+            .and_then(strip_dich_prefix)
             .ok_or_else(|| format!("Khối {id} thiếu dòng DICH:."))?;
-        let mut target = first.trim().to_owned();
-        while let Some(next) = lines.next_if(|line| cue_id(line).is_none()) {
-            target.push('\n');
-            target.push_str(next);
+        let mut target_lines: Vec<&str> = Vec::new();
+        let first_trimmed = first.trim();
+        if !first_trimmed.is_empty() {
+            target_lines.push(first_trimmed);
         }
-        cues.push(Cue { id: id.into(), source, target: target.trim().to_owned() });
+        while let Some(next) = lines.next_if(|line| cue_id(line).is_none()) {
+            if next.trim() == "---" {
+                continue;
+            }
+            target_lines.push(next.trim_end());
+        }
+        let target = target_lines.join("\n").trim().to_owned();
+        cues.push(Cue { id: id.into(), source, target });
     }
     Ok(cues)
 }
@@ -159,8 +244,10 @@ pub(crate) fn apply_transcript(
              JOIN pages p ON p.id = b.page_id WHERE b.id = ?1 AND p.chapter_id = ?2",
             [&cue.id, chapter_id], |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| format!("Không còn khối {} trong chương này.", cue.id))?;
-        if source != cue.source {
-            return Err(format!("Chữ gốc của khối {} đã thay đổi. Hãy xuất lại TXT.", cue.id));
+        if let Some(ref cue_source) = cue.source {
+            if source != *cue_source && normalize_ws(&source) != normalize_ws(cue_source) {
+                return Err(format!("Chữ gốc của khối {} đã thay đổi. Hãy xuất lại TXT.", cue.id));
+            }
         }
         if cue.target.is_empty() { continue; }
         tx.execute(

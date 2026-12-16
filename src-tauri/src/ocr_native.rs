@@ -172,12 +172,19 @@ impl LatinOcr {
             return Err("Từ điển PP-OCR không khớp model.".into());
         }
         let mut text = String::new();
-        let (mut previous, mut confidence, mut count) = (0, 0.0, 0);
+        let (mut previous, mut confidence, mut count) = (0, 0.0f32, 0);
         for step in scores.chunks_exact(self.vocabulary.len()) {
-            if let Some((id, score)) = step.iter().enumerate().max_by(|a,b| a.1.total_cmp(b.1)) {
+            if let Some((id, &raw_best)) = step.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) {
                 if id != 0 && id != previous {
+                    let sum: f32 = step.iter().copied().sum();
+                    let prob = if raw_best >= 0.0 && step.iter().all(|&v| v >= 0.0) && (sum - 1.0).abs() <= 0.1 {
+                        raw_best
+                    } else {
+                        let denom: f32 = step.iter().map(|&v| (v - raw_best).exp()).sum();
+                        if denom > 0.0 { 1.0 / denom } else { 0.0 }
+                    };
                     text.push_str(&self.vocabulary[id]);
-                    confidence += score;
+                    confidence += prob;
                     count += 1;
                 }
                 previous = id;
@@ -186,16 +193,17 @@ impl LatinOcr {
         Ok((text.trim().to_owned(), confidence / count.max(1) as f32))
     }
 
-    fn read_region(&mut self, image: &RgbImage) -> Result<(String, f32), String> {
-        let width = image.width();
-        let height = image.height();
+    fn detect_line_bands(image: &RgbImage, bright_text: bool) -> Vec<(u32, u32)> {
+        let (width, height) = (image.width(), image.height());
+        let min_hits = (width as usize / 70).max(2);
         let mut lines = Vec::new();
         let mut start = None;
         for y in 0..=height {
             let ink = y < height && (0..width).filter(|&x| {
                 let [r, g, b] = image.get_pixel(x, y).0;
-                u16::from(r) + u16::from(g) + u16::from(b) < 420
-            }).count() >= (width as usize / 70).max(2);
+                let sum = u16::from(r) + u16::from(g) + u16::from(b);
+                if bright_text { sum > 540 } else { sum < 420 }
+            }).count() >= min_hits;
             if ink {
                 start.get_or_insert(y);
             } else if let Some(top) = start.take() {
@@ -205,6 +213,15 @@ impl LatinOcr {
                     lines.push((top, y));
                 }
             }
+        }
+        lines
+    }
+
+    fn read_region(&mut self, image: &RgbImage) -> Result<(String, f32), String> {
+        let (width, height) = (image.width(), image.height());
+        let mut lines = Self::detect_line_bands(image, false);
+        if lines.is_empty() {
+            lines = Self::detect_line_bands(image, true);
         }
         let mut words = Vec::new();
         let mut score = 0.0;
@@ -321,9 +338,11 @@ pub fn read_page(path: &str, dialogue_only: bool) -> Result<Vec<BlockInput>, Str
     let mut blocks = Vec::new();
     for b in regions {
         if dialogue_only && containing_bubble(b, &bubbles).is_none() { continue; }
-        let w = b.right - b.left;
-        let h = b.bottom - b.top;
-        let crop = imageops::crop_imm(&page, b.left, b.top, w, h).to_image();
+        let cx0 = b.left.saturating_sub(4);
+        let cy0 = b.top.saturating_sub(4);
+        let cx1 = b.right.saturating_add(4).min(page.width());
+        let cy1 = b.bottom.saturating_add(4).min(page.height());
+        let crop = imageops::crop_imm(&page, cx0, cy0, cx1 - cx0, cy1 - cy0).to_image();
         let text = model.recognize(&crop)?;
         if text.is_empty() {
             continue;
@@ -340,8 +359,9 @@ fn containing_bubble(b: Region, bubbles: &[Region]) -> Option<Region> {
     bubbles.iter().copied().filter(|it| {
         let w = b.right.min(it.right).saturating_sub(b.left.max(it.left));
         let h = b.bottom.min(it.bottom).saturating_sub(b.top.max(it.top));
-        it.left <= x && it.right >= x && it.top <= y && it.bottom >= y &&
-            u64::from(w) * u64::from(h) * 5 >= b.area() * 4
+        let overlap = u64::from(w) * u64::from(h);
+        it.left <= x && it.right >= x && it.top <= y && it.bottom >= y
+            && (overlap * 20 >= b.area() * 9 || overlap * 5 >= it.area() * 4)
     }).min_by_key(|it| it.area())
 }
 
@@ -392,9 +412,13 @@ pub fn read_ppocr(path: &str, server: bool, dialogue_only: bool) -> Result<(Vec<
     let mut score = 0.0;
     for b in regions {
         if dialogue_only && containing_bubble(b, &bubbles).is_none() { continue; }
-        let crop = imageops::crop_imm(&img, b.left, b.top, b.right - b.left, b.bottom - b.top).to_image();
+        let cx0 = b.left.saturating_sub(4);
+        let cy0 = b.top.saturating_sub(4);
+        let cx1 = b.right.saturating_add(4).min(img.width());
+        let cy1 = b.bottom.saturating_add(4).min(img.height());
+        let crop = imageops::crop_imm(&img, cx0, cy0, cx1 - cx0, cy1 - cy0).to_image();
         let (text, confidence) = model.read_region(&crop)?;
-        if !text.is_empty() && confidence >= if dialogue_only { 0.62 } else { 0.50 } {
+        if !text.is_empty() && confidence >= if dialogue_only { 0.58 } else { 0.48 } {
             score += confidence;
             blocks.push(make_block(b, text, &bubbles));
         }

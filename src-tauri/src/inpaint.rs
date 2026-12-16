@@ -357,10 +357,16 @@ pub(crate) fn build_block_mask(
             stack.push(start);
             component.clear();
             let mut edge = false;
+            let (mut min_cx, mut max_cx) = (i64::MAX, i64::MIN);
+            let (mut min_cy, mut max_cy) = (i64::MAX, i64::MIN);
             while let Some(cur) = stack.pop() {
                 let cy = (cur / cw) as i64;
                 let cx = (cur % cw) as i64;
                 component.push(cur);
+                min_cx = min_cx.min(cx);
+                max_cx = max_cx.max(cx);
+                min_cy = min_cy.min(cy);
+                max_cy = max_cy.max(cy);
                 edge |= cx == 0 || cy == 0 || cx + 1 == cw as i64 || cy + 1 == ch as i64;
                 for dy in -1..=1 {
                     for dx in -1..=1 {
@@ -377,15 +383,27 @@ pub(crate) fn build_block_mask(
                     }
                 }
             }
-            if !(protect_border && edge && component.len() >= cw.min(ch).max(12)) {
+            let span_x = (max_cx - min_cx + 1) as usize;
+            let span_y = (max_cy - min_cy + 1) as usize;
+            let is_border = protect_border
+                && edge
+                && (span_x * 3 >= cw * 2 || span_y * 3 >= ch * 2)
+                && component.len() >= cw.min(ch).max(12);
+            if !is_border {
                 for &index in &component { keep[index] = true; }
             }
         }
 
+        // Nếu chữ tràn ra ngoài sourceBox (chạm biên trái/phải/trên/dưới), nối
+        // theo nét chữ ra ngoài một khoảng hợp lý để không khoét cụt đầu/đuôi chữ.
+        let mut overflow_seeds: Vec<(i64, i64)> = Vec::new();
         for &(px, py) in &cand {
             let gi = ((py - y0) as usize) * cw + (px - x0) as usize;
             if !keep[gi] {
                 continue;
+            }
+            if px == x0 || px + 1 == x1 || py == y0 || py + 1 == y1 {
+                overflow_seeds.push((px, py));
             }
             for dy in -GLYPH_GROW..=GLYPH_GROW {
                 for dx in -GLYPH_GROW..=GLYPH_GROW {
@@ -394,6 +412,73 @@ pub(crate) fn build_block_mask(
                     if qx >= 0 && qy >= 0 && qx < mw && qy < mh {
                         if protect_border && (qx < x0 || qx >= x1 || qy < y0 || qy >= y1) { continue; }
                         mask.put_pixel(qx as u32, qy as u32, Luma([255]));
+                    }
+                }
+            }
+        }
+
+        if !overflow_seeds.is_empty() {
+            let ext_x = (cw as i64 / 2).clamp(24, 96);
+            let ext_y = (ch as i64 / 3).clamp(12, 48);
+            let ox0 = (x0 - ext_x).max(0);
+            let oy0 = (y0 - ext_y).max(0);
+            let ox1 = (x1 + ext_x).min(mw);
+            let oy1 = (y1 + ext_y).min(mh);
+            let ow = (ox1 - ox0) as usize;
+            let oh = (oy1 - oy0) as usize;
+            let mut visited = vec![false; ow * oh];
+            let mut q: Vec<(i64, i64)> = Vec::new();
+            for (sx, sy) in overflow_seeds {
+                let idx = ((sy - oy0) as usize) * ow + (sx - ox0) as usize;
+                if !visited[idx] {
+                    visited[idx] = true;
+                    q.push((sx, sy));
+                }
+            }
+            let dark_glyph = bg_luma >= 180;
+            let mut extra: Vec<(i64, i64)> = Vec::new();
+            while let Some((px, py)) = q.pop() {
+                if extra.len() >= 8000 {
+                    break;
+                }
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let nx = px + dx;
+                        let ny = py + dy;
+                        if nx < ox0 || nx >= ox1 || ny < oy0 || ny >= oy1 {
+                            continue;
+                        }
+                        let idx = ((ny - oy0) as usize) * ow + (nx - ox0) as usize;
+                        if visited[idx] {
+                            continue;
+                        }
+                        visited[idx] = true;
+                        let in_inner = nx >= x0 && nx < x1 && ny >= y0 && ny < y1;
+                        if in_inner {
+                            continue;
+                        }
+                        let p = page.get_pixel(nx as u32, ny as u32).0;
+                        let luma = (p[0] as i32 * 30 + p[1] as i32 * 59 + p[2] as i32 * 11) / 100;
+                        let matches_glyph = if dark_glyph {
+                            luma < 110
+                        } else {
+                            (luma - bg_luma).abs() > GLYPH_TOLERANCE
+                        };
+                        if matches_glyph {
+                            extra.push((nx, ny));
+                            q.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            for (px, py) in extra {
+                for dy in -GLYPH_GROW..=GLYPH_GROW {
+                    for dx in -GLYPH_GROW..=GLYPH_GROW {
+                        let qx = px + dx as i64;
+                        let qy = py + dy as i64;
+                        if qx >= 0 && qy >= 0 && qx < mw && qy < mh {
+                            mask.put_pixel(qx as u32, qy as u32, Luma([255]));
+                        }
                     }
                 }
             }

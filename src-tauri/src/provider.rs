@@ -424,6 +424,121 @@ async fn google_call(url: &str, text: &str) -> Result<Result<FreeOutcome, FreeOu
     }))
 }
 
+/// Gọi Google `clients5` với nhiều tham số `q` để trả về đúng 1-1 từng khối thoại,
+/// tránh việc ghép `\n` bị Google tự tách câu hoặc gộp hai bong bóng làm một.
+async fn google_multi(url: &str, lines: &[String]) -> Result<Result<Vec<String>, FreeOutcome>, String> {
+    let http = client()?;
+    let pairs: Vec<(&str, &str)> = lines.iter().map(|s| ("q", s.as_str())).collect();
+    let total_len: usize = lines.iter().map(String::len).sum();
+    let request = if total_len <= 900 {
+        http.get(url).query(&pairs)
+    } else {
+        http.post(url).form(&pairs)
+    };
+    let res = request
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Không gọi được dịch miễn phí: {e}"))?;
+    let status = res.status();
+    let meta = RateMeta::from_headers(res.headers());
+    let body = res.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Ok(Err(FreeOutcome {
+            text: crate::ratelimit::with_retry_hint(
+                format!("HTTP {}", status.as_u16()),
+                meta.retry_after,
+            ),
+            detected: None,
+            status: Some(status.as_u16()),
+            retry_after: meta.retry_after,
+        }));
+    }
+    let v: Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return Ok(Err(FreeOutcome {
+                text: format!("JSON lạ: {e}"),
+                detected: None,
+                status: None,
+                retry_after: None,
+            }))
+        }
+    };
+    let Some(arr) = v.as_array() else {
+        return Ok(Err(FreeOutcome {
+            text: "Phản hồi không đúng dạng".into(),
+            detected: None,
+            status: None,
+            retry_after: None,
+        }));
+    };
+    if arr.len() != lines.len() {
+        return Ok(Err(FreeOutcome {
+            text: format!("Số dòng lệch ({} != {})", arr.len(), lines.len()),
+            detected: None,
+            status: None,
+            retry_after: None,
+        }));
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .or_else(|| item.get(0).and_then(Value::as_str))
+            .unwrap_or("")
+            .trim()
+            .nfc()
+            .collect::<String>();
+        if s.is_empty() {
+            return Ok(Err(FreeOutcome {
+                text: "Máy chủ trả về dòng rỗng".into(),
+                detected: None,
+                status: None,
+                retry_after: None,
+            }));
+        }
+        out.push(s);
+    }
+    Ok(Ok(out))
+}
+
+/// Dịch một lô dòng bằng engine miễn phí, ưu tiên giữ khớp 1-1 theo từng dòng.
+pub async fn translate_free_batch(
+    lines: &[String],
+    from: &str,
+    to: &str,
+    engine: &str,
+) -> Result<Result<Vec<String>, FreeOutcome>, String> {
+    if lines.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let src = if from == "auto" || from.is_empty() { "auto" } else { from };
+    if engine != "mymemory" && lines.len() > 1 {
+        let primary = format!(
+            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src}&tl={to}"
+        );
+        if let Ok(Ok(items)) = google_multi(&primary, lines).await {
+            return Ok(Ok(items));
+        }
+    }
+    let joined = lines.join("\n");
+    match translate_free_once(&joined, from, to, engine).await? {
+        Ok(r) if lines.len() == 1 => Ok(Ok(vec![r.text.trim().to_owned()])),
+        Ok(r) => {
+            let parts = r
+                .text
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            Ok(Ok(parts))
+        }
+        Err(e) => Ok(Err(e)),
+    }
+}
+
 /// Gọi dịch miễn phí một lần, trả mã lỗi thay vì ném (dùng cho vòng thử lại).
 pub async fn translate_free_once(
     text: &str,

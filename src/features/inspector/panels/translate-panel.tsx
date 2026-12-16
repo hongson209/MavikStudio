@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
+  Check,
   ChevronDown,
+  Copy,
   FileDown,
   FileUp,
   Loader2,
@@ -16,7 +18,7 @@ import { Tip } from "@/components/ui/tip";
 import { cn } from "@/lib/utils";
 import { FREE_ENGINES, LANGUAGES, TRANSLATION_STYLES } from "@/data/config";
 import { useShallow } from "zustand/react/shallow";
-import { useAppStore } from "@/store/useAppStore";
+import { useAppStore, type Settings } from "@/store/useAppStore";
 import { ProviderList } from "@/features/providers/provider-list";
 import { FreeEngines } from "@/features/providers/free-engines";
 import { Divider, SectionLabel } from "../panel-kit";
@@ -143,11 +145,41 @@ function ModelPicker() {
   );
 }
 
+function buildAiWebPrompt(settings: Settings): string {
+  const dst = LANGUAGES.find((l) => l.value === settings.dstLang)?.label ?? settings.dstLang;
+  const style = TRANSLATION_STYLES.find((s) => s.value === settings.style)?.label ?? settings.style;
+  const ctxMap: Record<string, string> = {
+    school: "Bối cảnh học đường: xưng hô cậu/tớ, thầy/cô.",
+    wuxia: "Bối cảnh kiếm hiệp/cổ trang: từ Hán-Việt, xưng ta/ngươi/huynh/muội.",
+    fantasy: "Bối cảnh dị giới/ma pháp: giữ tên kỹ năng ngắn, tự nhiên.",
+    action: "Bối cảnh hành động: câu ngắn, dứt khoát.",
+    romance: "Bối cảnh tình cảm: sắc thái mềm, đại từ thân mật.",
+  };
+  const parts = [
+    `Hãy dịch các khối lời thoại truyện tranh trong tệp MAVIK-TXT dưới đây sang ${dst} (${style}).`,
+    ctxMap[settings.context] ?? "",
+    settings.glossary.trim()
+      ? `Thuật ngữ bắt buộc (nguồn=đích):\n${settings.glossary.trim()}`
+      : "",
+    [
+      "QUY TẮC ĐỊNH DẠNG BẮT BUỘC:",
+      "1. Giữ nguyên 3 dòng đầu (MAVIK-TXT 1, CHAPTER ..., TARGET ...).",
+      "2. Với mỗi khối, giữ nguyên dòng [số|uuid], dòng TRANG ... và dòng GOC \"...\" (không xoá ngoặc kép, không sửa hay dịch chữ trong GOC).",
+      "3. Chỉ điền bản dịch ngắn gọn (vừa bong bóng thoại) ngay bên dưới dòng DICH:.",
+      "4. Không thêm lời chào, giải thích, chú thích hay bọc trong ``` markdown.",
+      "5. Trả về toàn bộ văn bản thuần để tôi lưu thành tệp .txt (UTF-8) và nhập lại vào Mavik Studio.",
+    ].join("\n"),
+  ].filter(Boolean);
+  return parts.join("\n\n");
+}
+
 export function TranslatePanel() {
   const hasChapter = useAppStore((s) => Boolean(s.activeChapterId));
   const textExchangeBusy = useAppStore((s) => s.textExchangeBusy);
   const translating = useAppStore((s) => Boolean(s.jobId));
   const exchangeTranscript = useAppStore((s) => s.exchangeTranscript);
+  const toast = useAppStore((s) => s.toast);
+  const [promptCopied, setPromptCopied] = useState(false);
   const {
     settings,
     patchSettings,
@@ -260,9 +292,27 @@ export function TranslatePanel() {
           <FileUp className="size-3.5" /> Nhập TXT
         </button>
       </div>
+      <button
+        type="button"
+        onClick={() => {
+          const prompt = buildAiWebPrompt(settings);
+          void navigator.clipboard.writeText(prompt).then(
+            () => {
+              setPromptCopied(true);
+              window.setTimeout(() => setPromptCopied(false), 1800);
+              toast("Đã chép Prompt cho AI Web — dán kèm tệp TXT vào ChatGPT / Claude / Gemini.", "ok");
+            },
+            () => toast("Không truy cập được clipboard.", "error"),
+          );
+        }}
+        className="mt-1.5 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-line-soft bg-ink-850/70 text-caption text-accent-300 transition hover:bg-ink-800 hover:text-accent-200"
+      >
+        {promptCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
+        {promptCopied ? "Đã chép Prompt AI Web" : "Copy Prompt cho AI Web"}
+      </button>
       <p className="mt-1 text-micro text-txt-dim" role="status">{textExchangeBusy
         ? "Đang xử lý lời thoại…"
-        : "Điền bản dịch sau DICH: trong TXT. Giữ số, mã khối và dòng GOC."}</p>
+        : "1. Xuất lời thoại · 2. Copy Prompt + gửi TXT cho AI Web · 3. Lưu kết quả vào TXT rồi bấm Nhập TXT."}</p>
 
       <div className="mt-1.5 rounded-lg ring-1 ring-inset ring-line-soft">
         <button

@@ -411,8 +411,8 @@ async fn send_once(
         } else {
             &cfg.free_engine
         };
-        let out = provider::translate_free_once(
-            &joined,
+        let parts = provider::translate_free_batch(
+            lines,
             &cfg.source_lang,
             &cfg.target_lang,
             engine,
@@ -425,7 +425,6 @@ async fn send_once(
             retry_after: e.retry_after,
             remaining: None,
         })?;
-        let parts = out.text.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
         return Ok((parts, None));
     }
 
