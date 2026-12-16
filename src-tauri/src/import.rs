@@ -145,7 +145,28 @@ pub fn scan_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
 // Dự án / chương
 // ---------------------------------------------------------------------------
 
-pub struct Db(pub std::sync::Mutex<rusqlite::Connection>);
+pub struct Db(pub std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>);
+
+fn cleanup_page_artifacts(page_ids: &[String]) {
+    for pid in page_ids {
+        if let Ok(thumb) = crate::thumb::thumb_path(pid) {
+            if thumb.exists() {
+                if let Err(e) = std::fs::remove_file(&thumb) {
+                    tracing::warn!(%e, page_id = %pid, "Không xoá được thumb trang");
+                }
+            }
+        }
+        if let Ok(clean) = crate::inpaint::page_clean_path(pid) {
+            if let Some(dir) = clean.parent() {
+                if dir.exists() {
+                    if let Err(e) = std::fs::remove_dir_all(dir) {
+                        tracing::warn!(%e, page_id = %pid, "Không dọn được thư mục sửa trang");
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -179,8 +200,22 @@ pub fn list_projects(db: tauri::State<'_, Db>) -> Result<Vec<ProjectRow>, String
 
 #[tauri::command]
 pub fn delete_project(db: tauri::State<'_, Db>, id: String) -> Result<(), String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    db::delete_project(&conn, &id)
+    let page_ids = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let ids = {
+            let mut stmt = conn
+                .prepare("SELECT g.id FROM pages g JOIN chapters c ON c.id = g.chapter_id WHERE c.project_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params![id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        db::delete_project(&conn, &id)?;
+        ids
+    };
+    cleanup_page_artifacts(&page_ids);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,6 +245,10 @@ pub fn import_folder(
     let existing = db::list_projects(&conn)?
         .into_iter()
         .find(|p| !p.root.is_empty() && same_path(&p.root, &dir));
+
+    if existing.is_none() && scan.chapters.is_empty() && scan.images.is_empty() {
+        return Err("Thư mục không có ảnh nào (PNG / JPG / WEBP).".into());
+    }
 
     let project_id = existing
         .as_ref()
@@ -245,8 +284,10 @@ pub fn import_folder(
         .or_else(|| scan.images.first().map(PathBuf::from))
         .map(|p| p.to_string_lossy().to_string());
 
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
     db::upsert_project(
-        &conn,
+        &tx,
         &project_id,
         &title,
         &dir,
@@ -256,7 +297,7 @@ pub fn import_folder(
 
     let mut chapters = Vec::new();
 
-    let add_chapter = |conn: &mut rusqlite::Connection,
+    let add_chapter = |conn: &rusqlite::Connection,
                            name: &str,
                            images: &[PathBuf],
                            position: i64|
@@ -296,20 +337,22 @@ pub fn import_folder(
             if imgs.is_empty() {
                 continue;
             }
-            let row = add_chapter(&mut conn, &c.name, &imgs, position)?;
+            let row = add_chapter(&tx, &c.name, &imgs, position)?;
             chapters.push(row);
             position += 1;
         }
     }
     if !scan.images.is_empty() && !taken.iter().any(|t| t == &title) {
         let imgs: Vec<PathBuf> = scan.images.iter().map(PathBuf::from).collect();
-        let row = add_chapter(&mut conn, &title, &imgs, position)?;
+        let row = add_chapter(&tx, &title, &imgs, position)?;
         chapters.push(row);
     }
 
     if chapters.is_empty() && existing.is_none() {
         return Err("Thư mục không có ảnh nào (PNG / JPG / WEBP).".into());
     }
+
+    tx.commit().map_err(|e| e.to_string())?;
 
     let projects = db::list_projects(&conn)?;
     let project = projects
@@ -485,6 +528,48 @@ async fn read_download(mut response: reqwest::Response, maximum: usize) -> Resul
     }
     Ok(bytes)
 }
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_private_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
+fn validate_public_url(url: &reqwest::Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Chỉ nhập được đường dẫn http(s).".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "URL thiếu tên miền.".to_string())?
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return Err("Không cho phép tải từ địa chỉ nội bộ.".into());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_private_ip(ip) {
+            return Err("Không cho phép tải từ địa chỉ mạng nội bộ.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Tải lần lượt một danh sách ảnh về thư mục tạm rồi nhập thành một chương.
 async fn import_urls(
     db: &tauri::State<'_, Db>,
@@ -495,6 +580,13 @@ async fn import_urls(
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (MavikStudio/2)")
         .timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if validate_public_url(attempt.url()).is_err() || attempt.previous().len() >= 10 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|e| format!("Không tạo được kết nối: {e}"))?;
     let dir = db::data_dir()?
@@ -505,8 +597,12 @@ async fn import_urls(
     let mut files: Vec<String> = Vec::new();
     let total = urls.len();
     for (i, u) in urls.iter().enumerate() {
-        let res = match client.get(u).header(reqwest::header::REFERER, referer).send().await {
-            Ok(r) if r.status().is_success() => r,
+        let Ok(parsed) = reqwest::Url::parse(u) else { continue };
+        if validate_public_url(&parsed).is_err() {
+            continue;
+        }
+        let res = match client.get(parsed).header(reqwest::header::REFERER, referer).send().await {
+            Ok(r) if r.status().is_success() && validate_public_url(r.url()).is_ok() => r,
             // Một ảnh lỗi không nên làm hỏng cả chương.
             _ => continue,
         };
@@ -538,19 +634,26 @@ pub async fn import_url(
     url: String,
     name: Option<String>,
 ) -> Result<ImportResult, String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("Chỉ nhập được đường dẫn http(s).".into());
-    }
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "Đường dẫn không hợp lệ.".to_string())?;
+    validate_public_url(&parsed)?;
     let client = reqwest::Client::builder()
         .user_agent("MavikStudio/2")
         .timeout(std::time::Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if validate_public_url(attempt.url()).is_err() || attempt.previous().len() >= 10 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|e| format!("Không tạo được kết nối: {e}"))?;
     let res = client
-        .get(&url)
+        .get(parsed)
         .send()
         .await
         .map_err(|e| format!("Không tải được: {e}"))?;
+    validate_public_url(res.url())?;
     if !res.status().is_success() {
         return Err(format!("Máy chủ trả về {}", res.status()));
     }
@@ -605,12 +708,19 @@ pub async fn import_url(
 
     if is_zip {
         let title = name.or_else(|| Some(title_from_file(&stem)));
-        let dir_out = tauri::async_runtime::spawn_blocking(move || extract_zip(&file_str))
+        let extracted = tauri::async_runtime::spawn_blocking(move || extract_zip(&file_str))
             .await
-            .map_err(|e| e.to_string())??;
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(%e, "Không dọn được thư mục zip tạm");
+        }
+        let dir_out = extracted?;
         import_folder(db, dir_out, title, true)
     } else {
         if !is_image(&file) {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                tracing::warn!(%e, "Không dọn được thư mục tải tạm");
+            }
             return Err("Đường dẫn không phải ảnh hay tệp nén.".into());
         }
         let title = name.or_else(|| Some(title_from_file(&stem)));
@@ -641,7 +751,7 @@ pub fn import_images_impl(
     if images.is_empty() {
         return Err("Không có ảnh hợp lệ trong danh sách.".into());
     }
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut conn = db.0.lock().map_err(|e| e.to_string())?;
     let ts = now();
     let pid = project_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let title = project_name.unwrap_or_else(|| "Bộ truyện mới".into());
@@ -654,9 +764,11 @@ pub fn import_images_impl(
         .as_ref()
         .map(|p| p.name.clone())
         .unwrap_or_else(|| title.clone());
+    let position = db::list_chapters(&conn, &pid)?.len() as i64;
 
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
     db::upsert_project(
-        &conn,
+        &tx,
         &pid,
         &display_name,
         &root,
@@ -671,11 +783,11 @@ pub fn import_images_impl(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "Chương mới".into());
     let cid = uuid::Uuid::new_v4().to_string();
-    db::insert_chapter(&conn, &cid, &pid, &chapter_name, images.len(), ts, ts)?;
+    db::insert_chapter(&tx, &cid, &pid, &chapter_name, images.len(), position, ts)?;
     for (i, img) in images.iter().enumerate() {
         let (w, h) = image::image_dimensions(img).unwrap_or((0, 0));
         db::insert_page(
-            &conn,
+            &tx,
             &uuid::Uuid::new_v4().to_string(),
             &cid,
             i as i64,
@@ -684,6 +796,7 @@ pub fn import_images_impl(
             h,
         )?;
     }
+    tx.commit().map_err(|e| e.to_string())?;
 
     let project = db::list_projects(&conn)?
         .into_iter()
@@ -726,8 +839,14 @@ pub fn list_pages(db: tauri::State<'_, Db>, chapter_id: String) -> Result<Vec<Pa
 
 #[tauri::command]
 pub fn delete_chapter(db: tauri::State<'_, Db>, id: String) -> Result<(), String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
-    db::delete_chapter(&conn, &id)
+    let page_ids = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let ids: Vec<String> = db::list_pages(&conn, &id)?.into_iter().map(|p| p.id).collect();
+        db::delete_chapter(&conn, &id)?;
+        ids
+    };
+    cleanup_page_artifacts(&page_ids);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -761,8 +880,18 @@ pub fn model_packs() -> Vec<models::PackStatus> {
 }
 
 #[tauri::command]
-pub fn model_open_folder(id: String) -> Result<String, String> {
-    let dir = models::pack_dir(&id)?;
+pub fn model_open_folder(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = if id.trim().is_empty() {
+        models::models_dir()?
+    } else if crate::fetch::spec(&id).is_some() {
+        crate::fetch::dir_for(&id)?
+    } else {
+        models::pack_dir(&id)?
+    };
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().to_string())
 }
 

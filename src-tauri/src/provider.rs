@@ -37,12 +37,18 @@ pub struct ProbeResult {
     pub message: String,
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .user_agent("MavikStudio/2.0")
-        .build()
-        .map_err(|e| format!("Không tạo được HTTP client: {e}"))
+fn client() -> Result<&'static reqwest::Client, String> {
+    static HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    match HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(45))
+            .user_agent("MavikStudio/2.0")
+            .build()
+            .map_err(|e| format!("Không tạo được HTTP client: {e}"))
+    }) {
+        Ok(c) => Ok(c),
+        Err(e) => Err(e.clone()),
+    }
 }
 
 fn trim_end(s: &str) -> &str {
@@ -240,9 +246,13 @@ pub async fn chat_once(p: &ChatRequest) -> Result<Result<(String, Option<u32>), 
     }
 
     let text = if anthropic {
-        v.get("content")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
+        let blocks = v.get("content").and_then(Value::as_array);
+        blocks
+            .and_then(|a| {
+                a.iter()
+                    .find(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+                    .or_else(|| a.first())
+            })
             .and_then(|c| c.get("text"))
             .and_then(Value::as_str)
             .unwrap_or("")

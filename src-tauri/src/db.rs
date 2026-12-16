@@ -21,7 +21,10 @@ pub fn open() -> Result<Connection, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let conn = Connection::open(dir.join("mavik.db")).map_err(|e| e.to_string())?;
     conn.pragma_update(None, "journal_mode", "WAL").ok();
-    conn.pragma_update(None, "foreign_keys", "ON").ok();
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|e| format!("Không bật được foreign_keys: {e}"))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
     migrate(&conn)?;
     migrate_work_files(&conn)?;
     Ok(conn)

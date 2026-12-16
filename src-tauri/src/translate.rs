@@ -722,15 +722,6 @@ pub(crate) fn block_to_input(b: &BlockRow, target: &str) -> db::BlockInput {
     }
 }
 
-/// Lấy lại Mutex<Connection> từ AppHandle (vì State không move được vào async).
-pub(crate) fn db_handle(app: &tauri::AppHandle) -> Option<&'static std::sync::Mutex<rusqlite::Connection>> {
-    use tauri::Manager;
-    let state = app.try_state::<Db>()?;
-    let ptr: *const std::sync::Mutex<rusqlite::Connection> = &state.0;
-    // AppState sống suốt vòng đời app; con trỏ này hợp lệ trong suốt job.
-    Some(unsafe { &*ptr })
-}
-
 #[tauri::command]
 pub fn cancel_translation(cancel: State<'_, CancelFlag>) {
     if let Ok(active) = cancel.0.lock() {

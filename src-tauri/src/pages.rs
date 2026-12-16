@@ -352,14 +352,14 @@ pub struct SplitRequest {
 
 #[tauri::command]
 pub async fn page_split(
-    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::import::Db>,
     req: SplitRequest,
 ) -> Result<PageOpResult, String> {
     let parts = req.parts.clamp(2, 8) as usize;
     let axis = if req.axis == "h" { "h" } else { "v" };
+    let db = db.0.clone();
     let meta = {
-        let handle = crate::translate::db_handle(&app).ok_or("Không mở được cơ sở dữ liệu")?;
-        let conn = handle.lock().map_err(|e| e.to_string())?;
+        let conn = db.lock().map_err(|e| e.to_string())?;
         load_meta(&conn, &req.page_id)?
     };
 
@@ -375,11 +375,8 @@ pub async fn page_split(
 
         let pieces = split_image(&img, axis, parts as u32)?;
 
-        let dbh = || -> Result<&'static std::sync::Mutex<rusqlite::Connection>, String> {
-            crate::translate::db_handle(&app).ok_or_else(|| "Không mở được cơ sở dữ liệu".to_string())
-        };
         let conn_blocks: Vec<db::BlockRow> = {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             db::list_blocks(&conn, &meta.id)?
         };
 
@@ -428,7 +425,7 @@ pub async fn page_split(
 
         // Cập nhật DB: dời các trang phía sau rồi thay trang gốc bằng các phần.
         {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             commit_split(
                 &conn,
                 &meta.chapter_id,
@@ -443,7 +440,7 @@ pub async fn page_split(
         drop_thumb(&meta.id);
         let kept: usize = per_part_blocks.iter().map(|v| v.len()).sum();
         let page_count = {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             refresh_page_count(&conn, &meta.chapter_id)?
         };
         Ok(PageOpResult {
@@ -477,16 +474,16 @@ pub struct MergeRequest {
 
 #[tauri::command]
 pub async fn page_merge(
-    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::import::Db>,
     req: MergeRequest,
 ) -> Result<PageOpResult, String> {
     if req.page_ids.len() < 2 {
         return Err("Cần ít nhất 2 trang để ghép.".into());
     }
     let axis = if req.axis == "v" { "v" } else { "h" };
+    let db = db.0.clone();
     let metas = {
-        let handle = crate::translate::db_handle(&app).ok_or("Không mở được cơ sở dữ liệu")?;
-        let conn = handle.lock().map_err(|e| e.to_string())?;
+        let conn = db.lock().map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for id in &req.page_ids {
             out.push(load_meta(&conn, id)?);
@@ -504,12 +501,9 @@ pub async fn page_merge(
         let position = metas.iter().map(|m| m.position).min().unwrap_or(0);
 
         // Nạp ảnh + khối chữ theo đúng thứ tự ghép.
-        let dbh = || -> Result<&'static std::sync::Mutex<rusqlite::Connection>, String> {
-            crate::translate::db_handle(&app).ok_or_else(|| "Không mở được cơ sở dữ liệu".to_string())
-        };
         let mut images: Vec<(image::RgbaImage, Vec<db::BlockRow>)> = Vec::new();
         {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             for m in &metas {
                 let src = PathBuf::from(&m.path);
                 if !src.exists() {
@@ -542,7 +536,7 @@ pub async fn page_merge(
             }
         }
         let blocks_total = {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             commit_merge(
                 &conn,
                 &chapter_id,
@@ -560,7 +554,7 @@ pub async fn page_merge(
             drop_thumb(&m.id);
         }
         let page_count = {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             refresh_page_count(&conn, &chapter_id)?
         };
         Ok(PageOpResult {
@@ -595,22 +589,19 @@ pub struct DeleteRequest {
 /// gốc trên đĩa **không bị xoá** — giống cắt/ghép, người dùng vẫn còn bản gốc.
 #[tauri::command]
 pub async fn page_delete(
-    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::import::Db>,
     req: DeleteRequest,
 ) -> Result<PageOpResult, String> {
+    let db = db.0.clone();
     let meta = {
-        let handle = crate::translate::db_handle(&app).ok_or("Không mở được cơ sở dữ liệu")?;
-        let conn = handle.lock().map_err(|e| e.to_string())?;
+        let conn = db.lock().map_err(|e| e.to_string())?;
         load_meta(&conn, &req.page_id)?
     };
 
     tauri::async_runtime::spawn_blocking(move || -> Result<PageOpResult, String> {
         let started = std::time::Instant::now();
-        let dbh = || -> Result<&'static std::sync::Mutex<rusqlite::Connection>, String> {
-            crate::translate::db_handle(&app).ok_or_else(|| "Không mở được cơ sở dữ liệu".to_string())
-        };
         let (blocks_removed, page_count) = {
-            let conn = dbh()?.lock().map_err(|e| e.to_string())?;
+            let conn = db.lock().map_err(|e| e.to_string())?;
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
             let removed = tx.execute(
                 "DELETE FROM text_blocks WHERE page_id = ?1",

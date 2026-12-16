@@ -400,7 +400,13 @@ fn download_one(
         if n == 0 {
             break;
         }
-        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        if let Err(e) = out.write_all(&buf[..n]) {
+            drop(out);
+            if let Err(rm_err) = std::fs::remove_file(&part) {
+                tracing::warn!(%rm_err, "Không xoá được tệp tải dở");
+            }
+            return Err(e.to_string());
+        }
         received += n as u64;
         // Báo tiến độ ~2 lần/giây để UI không bị ngộp.
         if received - last_emit > 512 * 1024 {
@@ -471,7 +477,7 @@ pub async fn runtime_download(app: tauri::AppHandle) -> Result<RuntimeInfo, Stri
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().to_string();
-            if name.ends_with("onnxruntime.dll") {
+            if name == "onnxruntime.dll" || name.ends_with("/onnxruntime.dll") || name.ends_with("\\onnxruntime.dll") {
                 let target = root.join("onnxruntime.dll");
                 let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
                 std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
@@ -482,7 +488,9 @@ pub async fn runtime_download(app: tauri::AppHandle) -> Result<RuntimeInfo, Stri
         if !found {
             return Err("Gói tải về không chứa onnxruntime.dll".into());
         }
-        let _ = std::fs::remove_file(&zip);
+        if let Err(e) = std::fs::remove_file(&zip) {
+            tracing::warn!(%e, "Không xoá được gói runtime.zip tạm");
+        }
         prepare_ort()?;
         Ok(runtime_info())
     })
@@ -515,7 +523,9 @@ pub async fn model_download(app: tauri::AppHandle, id: String) -> Result<ModelIn
                 std::fs::rename(temporary, dest).map_err(|e| e.to_string())?;
             }
             drop(archive);
-            let _ = std::fs::remove_file(path);
+            if let Err(e) = std::fs::remove_file(&path) {
+                tracing::warn!(%e, "Không xoá được gói CUDA zip tạm");
+            }
         }
 
         for (i, f) in spec.files.iter().enumerate() {

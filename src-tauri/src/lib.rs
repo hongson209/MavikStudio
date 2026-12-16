@@ -332,7 +332,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let conn = db::open()?;
-            app.manage(Db(Mutex::new(conn)));
+            app.manage(Db(std::sync::Arc::new(Mutex::new(conn))));
             app.manage(CancelFlag::default());
             if let Some(window) = app.get_webview_window("main") { let _ = window.center(); }
             Ok(())
